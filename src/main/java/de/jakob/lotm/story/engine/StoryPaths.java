@@ -4,6 +4,7 @@ import de.jakob.lotm.LOTMCraft;
 import de.jakob.lotm.story.data.StoryDefinition;
 import de.jakob.lotm.story.data.StoryPathSpec;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.server.MinecraftServer;
@@ -153,6 +154,7 @@ public final class StoryPaths {
         final List<int[]> route;
         final int[] heights;
         final boolean[] bridge;
+        final Set<BlockPos> placedRails = new HashSet<>();
         int next;
         int prevY = Integer.MIN_VALUE;
         final List<ChunkPos> tickets = new ArrayList<>();
@@ -410,7 +412,9 @@ public final class StoryPaths {
             BlockState current = level.getBlockState(pos);
             boolean overWater = onBridge || !current.getFluidState().isEmpty() || water(x, y - 1, z);
             BlockState block = overWater && style.deck != null ? style.deck.pick(random) : style.blocks.pick(random);
-            level.setBlock(pos, block, FLAGS);
+            boolean replacingRail = style.rail != null && current.is(style.rail.getBlock());
+            level.setBlock(pos, block, replacingRail ? Block.UPDATE_CLIENTS : FLAGS);
+            if (replacingRail) placedRails.remove(pos);
             int terrain = ground(x, z);
             for (int yy = y + 1; yy <= y + style.clearHeight; yy++) {
                 pos.setY(yy);
@@ -418,7 +422,11 @@ public final class StoryPaths {
                 if (s.isAir()) continue;
                 boolean soft = s.canBeReplaced() || s.is(BlockTags.LEAVES) || s.is(BlockTags.LOGS) || s.is(BlockTags.FLOWERS)
                         || !s.getFluidState().isEmpty();
-                if (soft || terrain - y <= style.maxCut) level.setBlock(pos, Blocks.AIR.defaultBlockState(), FLAGS);
+                if (soft || terrain - y <= style.maxCut) {
+                    boolean isRail = style.rail != null && s.is(style.rail.getBlock());
+                    level.setBlock(pos, Blocks.AIR.defaultBlockState(), isRail ? Block.UPDATE_CLIENTS : FLAGS);
+                    if (isRail) placedRails.remove(pos);
+                }
             }
             if (overWater) return; // bridges stand on their supports
             for (int yy = y - 1; yy >= y - 6; yy--) {
@@ -435,7 +443,9 @@ public final class StoryPaths {
             if (onBridge || !level.getBlockState(pos).getFluidState().isEmpty() || water(x, y - 1, z)) {
                 if (style.rail != null && !level.getBlockState(pos).isSolid()) {
                     level.setBlock(pos, style.deck != null ? style.deck.pick(random) : style.blocks.pick(random), FLAGS);
-                    level.setBlock(pos.above(), style.rail, Block.UPDATE_ALL);
+                    BlockPos railPos = pos.above();
+                    level.setBlock(railPos, style.rail, Block.UPDATE_ALL);
+                    placedRails.add(railPos);
                 }
                 return;
             }
@@ -548,7 +558,54 @@ public final class StoryPaths {
             template.placeInWorld(level, origin, origin, settings, random, Block.UPDATE_CLIENTS);
         }
 
+        private void connectRailCorners() {
+            if (style.rail == null || placedRails.isEmpty()) return;
+            List<BlockPos> existing = new ArrayList<>(placedRails);
+            Set<BlockPos> corners = new HashSet<>();
+            for (BlockPos pos : existing) {
+                if (!level.getBlockState(pos).is(style.rail.getBlock())) continue;
+                for (int dz = -1; dz <= 1; dz += 2) {
+                    BlockPos diag = pos.offset(1, 0, dz);
+                    if (!placedRails.contains(diag) || !level.getBlockState(diag).is(style.rail.getBlock())) continue;
+                    BlockPos c1 = pos.offset(1, 0, 0);
+                    BlockPos c2 = pos.offset(0, 0, dz);
+                    if (isRailOrConnected(c1) || isRailOrConnected(c2) || corners.contains(c1) || corners.contains(c2)) continue;
+                    BlockPos corner = canPlaceCornerRail(c1) ? c1 : canPlaceCornerRail(c2) ? c2 : null;
+                    if (corner != null) corners.add(corner);
+                }
+            }
+            for (BlockPos corner : corners) {
+                level.setBlock(corner, style.rail, Block.UPDATE_ALL);
+                placedRails.add(corner);
+            }
+        }
+
+        private boolean isRailOrConnected(BlockPos pos) {
+            if (placedRails.contains(pos)) return true;
+            BlockState s = level.getBlockState(pos);
+            return (style.rail != null && s.is(style.rail.getBlock())) || s.isSolid();
+        }
+
+        private boolean canPlaceCornerRail(BlockPos pos) {
+            if (!level.getBlockState(pos).isAir()) return false;
+            BlockPos below = pos.below();
+            return level.getBlockState(below).isFaceSturdy(level, below, Direction.UP);
+        }
+
+        private void refreshRails() {
+            if (style.rail == null || placedRails.isEmpty()) return;
+            connectRailCorners();
+            for (BlockPos pos : placedRails) {
+                BlockState current = level.getBlockState(pos);
+                if (!current.is(style.rail.getBlock())) continue;
+                BlockState shaped = Block.updateFromNeighbourShapes(current, level, pos);
+                if (shaped != current) level.setBlock(pos, shaped, FLAGS);
+            }
+            placedRails.clear();
+        }
+
         private void finish(StorySavedData data) {
+            refreshRails();
             release();
             data.setPathDone(story.id().toString(), spec.id, true);
             int stride = Math.max(1, route.size() / 160);
