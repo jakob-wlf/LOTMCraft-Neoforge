@@ -178,8 +178,10 @@ public final class StoryAmbience {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
         int w = g.guiWidth(), h = g.guiHeight();
+        RenderSystem.depthMask(false);
         if (tint > 0.004f) g.fill(0, 0, w, h, (Math.round(Mth.clamp(tint, 0, 0.9f) * 255) << 24) | (tintColor & 0xFFFFFF));
         if (darkness > 0.004f) g.fill(0, 0, w, h, Math.round(Mth.clamp(darkness, 0, 0.9f) * 255) << 24);
+        RenderSystem.depthMask(true);
         if (vignette > 0.004f) {
             float v = Mth.clamp(vignette, 0, 1);
             RenderSystem.disableDepthTest();
